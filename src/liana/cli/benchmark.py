@@ -22,7 +22,7 @@ import torch
 # Your liana modeling modules
 from liana.models.layers import ConvGCNUNet
 from liana.models.regressors import UNetRegressor
-import pgml
+from popgenml import pgml
 import zlib
 
 # Tree seq tools

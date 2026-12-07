@@ -14,7 +14,7 @@ import scipy.stats as stats
 # Your local modules
 from liana.models.layers import ConvGCNUNet
 from liana.models.regressors import UNetRegressor
-import pgml
+from popgenml import pgml
 from popgenml.data.functions import distmat_to_tree 
 from popgenml.data import PGTreeSequence
 

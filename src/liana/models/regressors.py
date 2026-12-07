@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 import numpy as np
-import pgml
+from popgenml import pgml
 import torch
 
 from popgenml.data.simulators import MSPrimeSimulator

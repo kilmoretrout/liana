@@ -20,7 +20,7 @@ import pandas as pd
 
 # Custom Modules
 from popgenml.data.functions import flip
-import pgml
+from popgenml import pgml
 from liana.models.layers import ConvGCNUNet, UnsupervisedSMCLoss
 import lmdb
 import zlib

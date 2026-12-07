@@ -10,7 +10,7 @@ from tqdm import tqdm
 
 from liana.models.layers import ConvGCNUNet
 from liana.models.regressors import UNetRegressor
-import pgml
+from popgenml import pgml
 from popgenml.data.functions import flip
 
 def parse_args():
