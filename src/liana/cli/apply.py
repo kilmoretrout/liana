@@ -28,7 +28,7 @@ def parse_args():
     parser.add_argument("--k", default=11, type=int)
     parser.add_argument("--wavelet", default="shannon")
     parser.add_argument("--wav_param", default=1, type=int)
-    parser.add_argument("--dist", default="lorentz")
+    parser.add_argument("--dist", default="lorentz", choices=["lorentz", "l2"], help="Embedding geometry ('lorentz' or 'l2')")
     
     # Target individuals and sequence length
     parser.add_argument("--target_ind", type=int, default=32)

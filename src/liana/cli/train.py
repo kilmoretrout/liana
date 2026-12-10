@@ -69,7 +69,7 @@ def parse_args():
     parser.add_argument("--masks", default = "None")
     parser.add_argument("--rec", action = "store_true")
                             
-    parser.add_argument("--dist", default="lorentz")
+    parser.add_argument("--dist", default="lorentz", choices=["lorentz", "l2"], help="Embedding geometry ('lorentz' or 'l2')")
     parser.add_argument("--odir", default="None")
     args = parser.parse_args()
 
@@ -667,10 +667,7 @@ def main():
         model = DDP(model, device_ids=[local_rank])
     
     # 4. Optimizer Setup
-    if args.dist != 'poincare':
-        optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
-    else:
-        optimizer = RiemannianAdam(model.parameters(), lr=args.lr)
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     
     criterion = nn.SmoothL1Loss()
     

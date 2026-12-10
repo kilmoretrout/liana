@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import math
-from .dist_functions import PdistLorentz, tangent_to_lorentz
+from .dist_functions import PdistL2, PdistLorentz, tangent_to_lorentz
 
 def condensed_to_symmetric(condensed_D, num_leaves, scale_factor=1.0):
     """
@@ -509,11 +509,6 @@ from torch_geometric.utils import remove_self_loops, add_self_loops, softmax
 from torch_geometric.typing import Adj, OptTensor, PairTensor
 from typing import Union, Tuple, Optional
 
-from hypll.manifolds.poincare_ball import PoincareBall, Curvature
-import hypll.nn as hnn
-
-from hypll.tensors import ManifoldTensor, TangentTensor
-
 # Assuming MessageNorm is defined or imported as provided in your snippet:
 class MessageNorm(torch.nn.Module):
     def __init__(self, learn_scale: bool = False, device: Optional[torch.device] = None):
@@ -913,24 +908,6 @@ class ConvGCNBlock(nn.Module):
         x = x.transpose(3, 1)
         
         return x
-    
-def to_tangent(x: ManifoldTensor, manifold) -> torch.Tensor:
-    """
-    Safely maps a ManifoldTensor to the tangent space at the origin.
-    Returns a raw PyTorch tensor.
-    """
-    # hypll strictly requires 'y' to be the ManifoldTensor object itself, not the raw tensor!
-    tangent_obj = manifold.logmap(x=None, y=x)
-    return tangent_obj.tensor
-
-def to_manifold(v_tensor: torch.Tensor, manifold, man_dim: int = -1) -> ManifoldTensor:
-    """
-    Safely maps a raw PyTorch tensor to the manifold.
-    - Use man_dim = -1 for GCNs, Linear layers, and 1D features (Default)
-    - Use man_dim = 1 for 2D Convolutions (B, C, H, W)
-    """
-    tangent_obj = TangentTensor(data=v_tensor, man_dim=man_dim, manifold=manifold)
-    return manifold.expmap(tangent_obj)
 
 def add_pop_features(x):
     """
@@ -1108,7 +1085,7 @@ class ConvGCNUNet(nn.Module):
     def __init__(self, in_dim=130, init_dim=12,
                  coal_dim=15, K=5, embedding_dim=14,
                  gcn_dims=[512, 256, 128, 64], gru_dim=512, two_pop=False, 
-                 eps=1e-8, dist="poincare", return_rec_dist=False):
+                 eps=1e-8, dist="lorentz", return_rec_dist=False):
         super().__init__()
         
         # --- General Parameters ---
@@ -1116,6 +1093,8 @@ class ConvGCNUNet(nn.Module):
         if self.two_pop:
             in_dim += 1
         
+        if dist not in ("lorentz", "l2"):
+            raise ValueError(f"Unsupported dist '{dist}'. Expected 'lorentz' or 'l2'.")
         self.dist = dist
         if len(gcn_dims) != 4:
             raise ValueError("gcn_dims must contain 4 channel sizes for the 4 U-Net levels.")
@@ -1165,23 +1144,12 @@ class ConvGCNUNet(nn.Module):
                 ConvGCNBlock(in_dim=out_channels * 2, out_dim=out_channels, K=K)
             )
             
-        # --- Final layers from your original code ---
-        self.manifold = PoincareBall(c=Curvature(requires_grad=True))
-        
-        if dist == 'poincare':
-            self.linear = nn.Sequential(
-                hnn.HLinear(gcn_dims[0], gcn_dims[0], manifold = self.manifold), 
-                hnn.HReLU(manifold = self.manifold),
-                hnn.HLinear(gcn_dims[0], gcn_dims[0], manifold = self.manifold), 
-                hnn.HReLU(manifold = self.manifold),
-                hnn.HLinear(gcn_dims[0], embedding_dim, manifold = self.manifold)
-            )
-        else:
-            self.linear = nn.Sequential(
-                nn.Linear(gcn_dims[0], gcn_dims[0]), nn.LeakyReLU(), 
-                nn.Linear(gcn_dims[0], gcn_dims[0]), nn.LeakyReLU(),
-                nn.Linear(gcn_dims[0], embedding_dim)
-            )
+        # --- Final layers ---
+        self.linear = nn.Sequential(
+            nn.Linear(gcn_dims[0], gcn_dims[0]), nn.LeakyReLU(), 
+            nn.Linear(gcn_dims[0], gcn_dims[0]), nn.LeakyReLU(),
+            nn.Linear(gcn_dims[0], embedding_dim)
+        )
 
         self.lstm = BiLSTM(gcn_dims[0], gcn_dims[0] // 2)
         
@@ -1237,19 +1205,9 @@ class ConvGCNUNet(nn.Module):
             xv_flat = xv.reshape(-1, C)
             
             # 1. Pass through all but the last layer `self.linear[:-1]`
-            # This captures output immediately after the second-to-last linear layer (and its activation)
-            if self.dist == "poincare":
-                manifold_in = to_manifold(xv_flat, self.manifold)
-                hidden_manifold = self.linear[:-1](manifold_in)
-                hidden = hidden_manifold.tensor.to(torch.float32)
-                
-                # Still generate final embeddings just to return them correctly
-                x_emb_raw = self.linear[-1](hidden_manifold).tensor.to(torch.float64)
-                x_embedding = x_emb_raw.reshape(B, L, N, -1).to(torch.float32)
-            else:
-                hidden = self.linear[:-1](xv_flat)
-                x_emb_raw = self.linear[-1](hidden)
-                x_embedding = x_emb_raw.reshape(B, L, N, -1)
+            hidden = self.linear[:-1](xv_flat)
+            x_emb_raw = self.linear[-1](hidden)
+            x_embedding = x_emb_raw.reshape(B, L, N, -1)
                 
             # 2. Reshape and mean over N dimension 
             hidden = hidden.reshape(B, L, N, -1)
@@ -1261,24 +1219,13 @@ class ConvGCNUNet(nn.Module):
             return D, x_embedding
             
         # --------------------------------------------------------
-        # OLD REGIME: Standard pairwise metric calculations
+        # Standard pairwise metric calculations (lorentz or l2)
         # --------------------------------------------------------
-        if self.dist == "l1":
-            x_embedding = self.linear(xv.reshape(-1, C))
-            x_embedding = x_embedding.reshape(B * L, N, -1)
-            D = torch.log(Pdist(x_embedding) + self.eps)
-            
-        elif self.dist == "l2":
+        if self.dist == "l2":
             x_embedding = self.linear(xv.reshape(-1, C))
             x_embedding = x_embedding.reshape(B * L, N, -1)
             D = torch.log(PdistL2(x_embedding)) * self.alpha + self.beta
-            
-        elif self.dist == "poincare":
-            x_embedding = self.linear(to_manifold(xv.reshape(-1, C), self.manifold)).tensor.to(torch.float64)
-            x_embedding = x_embedding.reshape(B * L, N, -1)
-            D = torch.log(PdistPoincare(x_embedding)).to(torch.float32)
-            
-        else: # Lorentz
+        else:  # lorentz
             raw_tangent = self.linear(xv.reshape(-1, C))
             raw_tangent = torch.renorm(raw_tangent, p=2, dim=0, maxnorm=15.0)
             tangent_f64 = raw_tangent.to(torch.float64)
