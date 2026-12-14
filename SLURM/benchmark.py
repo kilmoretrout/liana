@@ -119,6 +119,12 @@ def parse_args():
         type=float,
         help="Length in bp of simulated chroms.",
     )
+    parser.add_argument(
+        "--save_preds",
+        type=str,
+        default=None,
+        help="Optional directory to save per-replicate prediction diagnostics (JSONL summaries and pickled PGTreeSequences).",
+    )
 
     return parser.parse_args()
 
@@ -147,6 +153,8 @@ def build_forwarded_args(args) -> list:
     forwarded.extend(["--r", str(args.r)])
     forwarded.extend(["-w", args.weights])
     forwarded.extend(["--L", str(args.L)])
+    if args.save_preds is not None:
+        forwarded.extend(["--save_preds", os.path.abspath(args.save_preds)])
 
     return forwarded
 

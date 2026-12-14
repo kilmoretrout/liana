@@ -38,6 +38,8 @@ def parse_args():
                         help="Display verbose messages in the runner")
     parser.add_argument("--eval", action="store_true", 
                     help="save ts")
+    parser.add_argument("--local", action="store_true",
+                    help="Run simulation jobs locally one by one instead of submitting to SLURM.")
     args = parser.parse_args()
     
     if args.verbose:
@@ -60,10 +62,13 @@ def main():
         os.makedirs(args.odir, exist_ok=True)
         logging.debug(f"Runner ensured output directory exists: {args.odir}")
 
-    logging.info(f"Submitting {args.n_jobs} jobs to SLURM.")
-    logging.info(f"Resources per job: --mem={args.mem} -t {args.time}")
+    if args.local:
+        logging.info(f"Running {args.n_jobs} jobs locally one by one.")
+    else:
+        logging.info(f"Submitting {args.n_jobs} jobs to SLURM.")
+        logging.info(f"Resources per job: --mem={args.mem} -t {args.time}")
     
-    # 3. Submit jobs to SLURM
+    # 3. Submit jobs to SLURM or run locally
     for job_id in range(args.n_jobs):
         # Build the python command string
         python_cmd_parts = [
@@ -85,23 +90,31 @@ def main():
             
         python_cmd = " ".join(python_cmd_parts)
         
-        # Build the sbatch command
-        sbatch_cmd = [
-            "sbatch",
-            f"--mem={args.mem}",
-            "-t", args.time,
-            "-o", os.path.join(args.odir, "{}.out".format(job_id)),
-            "--wrap", python_cmd
-        ]
-        
-        logging.debug(f"Executing: {' '.join(sbatch_cmd)}")
-        
-        try:
-            result = subprocess.run(sbatch_cmd, capture_output=True, text=True, check=True)
-            # sbatch typically outputs "Submitted batch job 123456"
-            logging.info(f"Job {job_id} submitted: {result.stdout.strip()}")
-        except subprocess.CalledProcessError as e:
-            logging.error(f"Failed to submit Job {job_id}. Exit code {e.returncode}.\nStderr: {e.stderr}")
+        if args.local:
+            logging.info(f"Running Job {job_id} locally: {python_cmd}")
+            try:
+                subprocess.run(python_cmd_parts, check=True)
+                logging.info(f"Job {job_id} completed.")
+            except subprocess.CalledProcessError as e:
+                logging.error(f"Job {job_id} failed with exit code {e.returncode}.")
+        else:
+            # Build the sbatch command
+            sbatch_cmd = [
+                "sbatch",
+                f"--mem={args.mem}",
+                "-t", args.time,
+                "-o", os.path.join(args.odir, "{}.out".format(job_id)),
+                "--wrap", python_cmd
+            ]
+            
+            logging.debug(f"Executing: {' '.join(sbatch_cmd)}")
+            
+            try:
+                result = subprocess.run(sbatch_cmd, capture_output=True, text=True, check=True)
+                # sbatch typically outputs "Submitted batch job 123456"
+                logging.info(f"Job {job_id} submitted: {result.stdout.strip()}")
+            except subprocess.CalledProcessError as e:
+                logging.error(f"Failed to submit Job {job_id}. Exit code {e.returncode}.\nStderr: {e.stderr}")
 
 if __name__ == '__main__':
     main()
