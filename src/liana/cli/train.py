@@ -70,6 +70,8 @@ def parse_args():
     parser.add_argument("--rec", action = "store_true")
                             
     parser.add_argument("--dist", default="lorentz", choices=["lorentz", "l2"], help="Embedding geometry ('lorentz' or 'l2')")
+    parser.add_argument("--bf16", action="store_true", help="Enable bfloat16 mixed precision (keeps Lorentz/L2 distances in fp64/fp32).")
+    parser.add_argument("--grad_checkpoint", action="store_true", help="Enable gradient checkpointing on U-Net graph blocks to cut VRAM.")
     parser.add_argument("--odir", default="None")
     args = parser.parse_args()
 
@@ -628,7 +630,8 @@ def main():
         embedding_dim=args.embed_dim, 
         K=args.k, 
         dist=args.dist,
-        return_rec_dist=args.rec
+        return_rec_dist=args.rec,
+        grad_checkpoint=args.grad_checkpoint
     ).to(device)
     
     # Load Weights (If applicable)
@@ -698,14 +701,16 @@ def main():
         # You can add this to your args, defaulting to 100 here if it's missing
         log_interval = getattr(args, 'log_interval', 100)
         
+        use_bf16 = args.bf16 and (device.type == 'cuda')
         for batch_idx, (inputs, targets) in enumerate(train_loader):
             inputs, targets = inputs.to(device), targets.to(device)
             
-            outputs, _ = model(inputs)
-            
-            # Mask out -infs for the loss calculation
-            valid_mask = torch.isfinite(targets)
-            loss = criterion(outputs[valid_mask], targets[valid_mask])
+            with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                outputs, _ = model(inputs)
+                
+                # Mask out -infs for the loss calculation
+                valid_mask = torch.isfinite(targets)
+                loss = criterion(outputs[valid_mask].float(), targets[valid_mask].float())
         
             # Track losses
             batch_loss = loss.item() * inputs.size(0)
@@ -759,10 +764,11 @@ def main():
             for inputs, targets in val_loader:
                 inputs, targets = inputs.to(device), targets.to(device)
                 
-                outputs, _ = model(inputs)
-                
-                valid_mask = torch.isfinite(targets)
-                loss = criterion(outputs[valid_mask], targets[valid_mask])
+                with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                    outputs, _ = model(inputs)
+                    
+                    valid_mask = torch.isfinite(targets)
+                    loss = criterion(outputs[valid_mask].float(), targets[valid_mask].float())
                 
                 running_val_loss += loss.item() * inputs.size(0)
                 total_val_samples += inputs.size(0)

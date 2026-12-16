@@ -1085,10 +1085,12 @@ class ConvGCNUNet(nn.Module):
     def __init__(self, in_dim=130, init_dim=12,
                  coal_dim=15, K=5, embedding_dim=14,
                  gcn_dims=[512, 256, 128, 64], gru_dim=512, two_pop=False, 
-                 eps=1e-8, dist="lorentz", return_rec_dist=False):
+                 eps=1e-8, dist="lorentz", return_rec_dist=False,
+                 grad_checkpoint=False):
         super().__init__()
         
         # --- General Parameters ---
+        self.grad_checkpoint = grad_checkpoint
         self.two_pop = two_pop
         if self.two_pop:
             in_dim += 1
@@ -1173,7 +1175,10 @@ class ConvGCNUNet(nn.Module):
         skip_connections = []
 
         for i, encoder in enumerate(self.encoders):
-            x = encoder(x)
+            if self.grad_checkpoint and self.training:
+                x = torch.utils.checkpoint.checkpoint(encoder, x, use_reentrant=False)
+            else:
+                x = encoder(x)
             
             if i < len(self.encoders) - 1:
                 skip_connections.append(x)
@@ -1189,7 +1194,10 @@ class ConvGCNUNet(nn.Module):
                 x = nn.functional.interpolate(x, size=skip.shape[2:])
 
             concat_x = torch.cat((skip, x), dim=1) 
-            x = self.decoders[i](concat_x)
+            if self.grad_checkpoint and self.training:
+                x = torch.utils.checkpoint.checkpoint(self.decoders[i], concat_x, use_reentrant=False)
+            else:
+                x = self.decoders[i](concat_x)
 
         # --- Final Processing ---
         B, C, N, L = x.shape
@@ -1223,19 +1231,22 @@ class ConvGCNUNet(nn.Module):
         # --------------------------------------------------------
         if self.dist == "l2":
             x_embedding = self.linear(xv.reshape(-1, C))
-            x_embedding = x_embedding.reshape(B * L, N, -1)
-            D = torch.log(PdistL2(x_embedding)) * self.alpha + self.beta
+            with torch.amp.autocast(device_type=x.device.type, enabled=False):
+                x_embedding_f32 = x_embedding.float().reshape(B * L, N, -1)
+                D = torch.log(PdistL2(x_embedding_f32)) * self.alpha.float() + self.beta.float()
+                x_embedding = x_embedding_f32
         else:  # lorentz
             raw_tangent = self.linear(xv.reshape(-1, C))
-            raw_tangent = torch.renorm(raw_tangent, p=2, dim=0, maxnorm=15.0)
-            tangent_f64 = raw_tangent.to(torch.float64)
-            
-            x_embedding = tangent_to_lorentz(tangent_f64.reshape(B * L, N, -1))
-            D_raw = PdistLorentz(x_embedding, eps=1e-8)
-            D = (torch.log(D_raw) * self.alpha + self.beta).to(torch.float32)
+            with torch.amp.autocast(device_type=x.device.type, enabled=False):
+                raw_tangent = torch.renorm(raw_tangent.float(), p=2, dim=0, maxnorm=15.0)
+                tangent_f64 = raw_tangent.to(torch.float64)
+                
+                x_embedding = tangent_to_lorentz(tangent_f64.reshape(B * L, N, -1))
+                D_raw = PdistLorentz(x_embedding, eps=1e-8)
+                D = (torch.log(D_raw) * self.alpha.to(torch.float64) + self.beta.to(torch.float64)).to(torch.float32)
 
         # Add permutation-invariant per-site log-scale shift (mean-pooled over N)
-        scale_shift = self.scale_head(xv.mean(dim=1))  # Shape: (B * L, 1)
+        scale_shift = self.scale_head(xv.mean(dim=1)).to(torch.float32)  # Shape: (B * L, 1)
         D = D + scale_shift
 
         out_dim = x_embedding.shape[-1]
