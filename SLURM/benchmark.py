@@ -93,7 +93,7 @@ def parse_args():
     )
     parser.add_argument(
         "--r",
-        default=1.007e-8,
+        default=1e-8,
         type=float,
         help="Default recombination rate.",
     )

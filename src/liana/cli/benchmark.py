@@ -60,7 +60,7 @@ def parse_args():
     
     # Genetic Parameters (Fallbacks)
     parser.add_argument("--mu", default=1.5e-8, type=float, help="Default mutation rate.")
-    parser.add_argument("--r", default=1.007e-8, type=float, help="Default recombination rate.")
+    parser.add_argument("--r", default=1e-8, type=float, help="Default recombination rate.")
     
     # Custom Model Arguments 
     parser.add_argument("-w", "--weights", default="models/n16_k11_cheby/best_model.pth", help="Path to PyTorch weights")
